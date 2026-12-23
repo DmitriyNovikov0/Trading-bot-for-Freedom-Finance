@@ -1,0 +1,17 @@
+# Шаблон настроек. Скопируйте в settings.toml и впишите свои данные.
+# settings.toml с настоящими ключами НЕ добавляйте в git.
+
+[credentials]
+public_key = "ВАШ_PUBLIC_KEY"
+private_key = "ВАШ_PRIVATE_KEY"
+
+[telegram]
+bot_token = "ВАШ_ТОКЕН_БОТА"
+chat_id = "ВАШ_CHAT_ID"
+
+[strategy]
+tickers = ["AIRA.KZ", "ASBN.KZ", "CCBN.KZ", "HSBK.KZ", "KEGC.KZ", "KMGZ.KZ", "KSPI.KZ", "KZAP.KZ"]
+start_date = "01.01.2026"      # с какой даты загружать историю, ДД.ММ.ГГГГ
+interval_minutes = 5           # таймфрейм свечей
+interval_seconds = 300         # пауза между проверками, секунд
+min_rows_required = 1000       # минимум свечей для анализа

@@ -1,3 +1,21 @@
 .idea/
 test_function.ipynb
 test_function.py
+settings.toml
+.env
+
+
+# данные и состояние, создаются при работе
+history_*.csv
+quotes_*.csv
+kzap_state.json
+# логи
+app.log
+*.log
+logs/
+# окружение и кэш
+.venv/
+__pycache__/
+*.pyc
+# резервные копии
+main_backup_*.py

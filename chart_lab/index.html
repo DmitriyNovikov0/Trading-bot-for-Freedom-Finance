@@ -1,0 +1,1077 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Анализ графиков</title>
+<meta name="claude:search" content="Инструмент технического анализа котировок: открываешь CSV-файл со свечами, выбираешь таймфрейм и рисуешь на графике трендовые линии, горизонтали, каналы, уровни Фибоначчи и зоны. Похож на окно графика в торговом терминале: свечной график, индикаторы MA, Боллинджер, канал Дончиана, RSI, MACD, ATR и таблица линий с положением цены относительно каждой. Линии сохраняются и выгружаются в JSON.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b1726);--ink:light-dark(#10223a,#e6eef8);--muted:light-dark(#566579,#97a7bb);--line:light-dark(#dbe4ee,#1e2f47);--panel:light-dark(#f4f8fb,#0f1f35);--band:light-dark(#4fb3e8,#123a5c);--band-ink:light-dark(#0b1f36,#e9f3fc);--sky:#4fb3e8;--acc:#ff7a1a;--up:#12a36d;--dn:#e5484d}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip;display:flex;flex-direction:column;min-height:100dvh}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{background:var(--band);color:var(--band-ink);display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:10px 16px}
+.top h1{font:600 22px/1.05 Outfit,Inter,sans-serif;margin:0 8px 0 0;white-space:nowrap}
+.btn{text-decoration:none;display:inline-flex;align-items:center;gap:6px;min-height:38px;padding:0 14px;border-radius:8px;border:1px solid color-mix(in srgb,var(--band-ink) 25%,transparent);background:color-mix(in srgb,var(--bg) 75%,transparent);font-weight:500;cursor:pointer}
+.btn.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+.top select,.side select,.side input[type=number]{min-height:38px;border-radius:8px;border:1px solid var(--line);background:var(--bg);padding:0 8px;font-size:15px}
+.tfs{display:flex;flex-wrap:wrap;border-radius:8px;overflow:hidden;border:1px solid color-mix(in srgb,var(--band-ink) 25%,transparent)}
+.tfs button{min-height:36px;min-width:40px;padding:0 8px;border:0;background:color-mix(in srgb,var(--bg) 70%,transparent);font-weight:500}
+.tfs button+button{border-left:1px solid color-mix(in srgb,var(--band-ink) 18%,transparent)}
+.tfs button.on{background:var(--band-ink);color:var(--band)}
+.tfs button:disabled{opacity:.35;cursor:default}
+.chk{display:inline-flex;align-items:center;gap:6px;min-height:38px;cursor:pointer}
+.chk input{width:18px;height:18px;accent-color:var(--acc)}
+.sp{flex:1}
+#dsSel{max-width:230px}#ctype{max-width:150px}
+</style>
+<header class="top">
+  <h1>Анализ графиков</h1>
+  <label class="btn primary" for="file">Открыть CSV</label>
+  <input type="file" id="file" accept=".csv,.txt,text/csv" multiple hidden>
+  <select id="dsSel" aria-label="Загруженный файл" hidden></select>
+  <select id="colSel" aria-label="Колонка с ценой" hidden></select>
+  <div class="tfs" id="tfs" role="group" aria-label="Таймфрейм"></div>
+  <select id="ctype" aria-label="Вид графика">
+    <option value="candle_solid">Свечи</option>
+    <option value="candle_stroke">Полые свечи</option>
+    <option value="ohlc">Бары OHLC</option>
+    <option value="area">Линия</option>
+  </select>
+  <label class="chk"><input type="checkbox" id="logc"> Лог. шкала</label>
+  <span class="sp"></span>
+  <button class="btn" id="png" type="button">Снимок PNG</button>
+</header>
+
+<style>
+.work{display:grid;grid-template-columns:52px minmax(0,1fr) 320px;flex:1 1 0;height:0;min-height:520px}
+.tools{display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 4px;border-right:1px solid var(--line);background:var(--panel);overflow-y:auto}
+.tools button{width:44px;height:44px;display:grid;place-items:center;border:0;border-radius:8px;background:transparent;color:var(--ink)}
+.tools button:hover{background:color-mix(in srgb,var(--sky) 18%,transparent)}
+.tools button.on{background:var(--acc);color:#fff}
+.tools svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.tools hr{width:30px;border:0;border-top:1px solid var(--line);margin:6px 0}
+.tools input[type=color]{width:34px;height:34px;border:1px solid var(--line);border-radius:8px;padding:2px;background:var(--bg);cursor:pointer}
+.tools select{width:44px;height:34px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:13px;text-align:center}
+.tools .danger.armed{background:var(--dn);color:#fff}
+.stage{position:relative;background:var(--bg)}
+#chart{position:absolute;inset:0}
+.drop{position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center;background:var(--bg);z-index:5}
+.drop[hidden]{display:none}
+.drop.over{outline:3px dashed var(--acc);outline-offset:-14px}
+.drop .box{max-width:520px}
+.drop h2{font:600 34px/1.05 Outfit,Inter,sans-serif;margin:0 0 12px}
+.drop p{color:var(--muted);margin:0 0 18px}
+.drop .row{display:flex;flex-wrap:wrap;gap:10px;justify-content:center}
+.drop .btn{border-color:var(--line)}
+.drop svg{width:min(360px,80%);height:auto;margin-bottom:18px}
+.hint{position:absolute;left:12px;bottom:34px;z-index:4;background:var(--acc);color:#fff;padding:6px 12px;border-radius:8px;font-size:14px;pointer-events:none}
+</style>
+<main class="work">
+  <nav class="tools" id="tools" aria-label="Инструменты рисования"></nav>
+  <section class="stage" id="stage">
+    <div id="chart"></div>
+    <div class="hint" id="hint" hidden></div>
+    <div class="drop" id="drop">
+      <div class="box">
+        <svg viewBox="0 0 360 150" aria-hidden="true">
+          <g stroke="#8fa3b8" stroke-width="2">
+            <line x1="30" y1="96" x2="30" y2="128"/><line x1="62" y1="80" x2="62" y2="120"/><line x1="94" y1="88" x2="94" y2="126"/><line x1="126" y1="66" x2="126" y2="104"/><line x1="158" y1="58" x2="158" y2="96"/><line x1="190" y1="70" x2="190" y2="104"/><line x1="222" y1="44" x2="222" y2="84"/><line x1="254" y1="36" x2="254" y2="76"/><line x1="286" y1="46" x2="286" y2="80"/><line x1="318" y1="22" x2="318" y2="62"/>
+          </g>
+          <g>
+            <rect x="23" y="102" width="14" height="20" fill="#12a36d"/><rect x="55" y="88" width="14" height="22" fill="#12a36d"/><rect x="87" y="94" width="14" height="22" fill="#e5484d"/><rect x="119" y="72" width="14" height="24" fill="#12a36d"/><rect x="151" y="64" width="14" height="22" fill="#12a36d"/><rect x="183" y="76" width="14" height="20" fill="#e5484d"/><rect x="215" y="52" width="14" height="24" fill="#12a36d"/><rect x="247" y="42" width="14" height="24" fill="#12a36d"/><rect x="279" y="52" width="14" height="20" fill="#e5484d"/><rect x="311" y="28" width="14" height="26" fill="#12a36d"/>
+          </g>
+          <line x1="14" y1="136" x2="346" y2="40" stroke="#ff7a1a" stroke-width="3" stroke-linecap="round"/>
+          <circle cx="30" cy="131" r="5" fill="#ff7a1a"/><circle cx="190" cy="85" r="5" fill="#ff7a1a"/>
+          <line x1="14" y1="40" x2="346" y2="40" stroke="#4fb3e8" stroke-width="2" stroke-dasharray="6 5"/>
+        </svg>
+        <h2>Откройте файл котировок</h2>
+        <p>Перетащите сюда CSV или нажмите кнопку. Подходят файлы history_*.csv и quotes_*.csv из бота (date, high, low, open, close, volume) и база курсов MIG, где у каждой валюты своя колонка. Файлы читаются в браузере и никуда не отправляются.</p>
+        <div class="row">
+          <label class="btn primary" for="file">Выбрать файлы</label>
+          <button class="btn" id="demo" type="button">Пример (выдуманные данные)</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+<style>
+.side{border-left:1px solid var(--line);background:var(--panel);overflow-y:auto;padding:4px 16px 24px}
+.side h3{font:600 17px/1.2 Outfit,Inter,sans-serif;margin:18px 0 8px;display:flex;align-items:center;gap:8px}
+.side h3 small{font:400 13px Inter,sans-serif;color:var(--muted);margin-left:auto}
+.stats{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 12px;font-size:14px}
+.stats dt{color:var(--muted)}.stats dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+.big{font:600 30px/1.1 Outfit,Inter,sans-serif;font-variant-numeric:tabular-nums}
+.chg{font-weight:600}.chg.u{color:var(--up)}.chg.d{color:var(--dn)}
+.empty{color:var(--muted);font-size:14px;margin:4px 0}
+.ln{display:grid;grid-template-columns:30px minmax(0,1fr) auto;gap:8px;align-items:start;padding:10px 8px;border-radius:10px;border:1px solid var(--line);background:var(--bg);margin-bottom:8px}
+.ln.sel{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+.ln input[type=color]{width:30px;height:30px;border:0;padding:0;background:none;cursor:pointer}
+.lnname{width:100%;border:0;border-bottom:1px dashed transparent;background:transparent;font-weight:600;padding:2px 0;font-size:15px}
+.lnname:hover,.lnname:focus{border-bottom-color:var(--line);outline:none}
+.lnmeta{font-size:13px;color:var(--muted)}
+.lnst{font-size:13px;margin-top:2px}
+.lnst.hot{color:var(--acc);font-weight:600}.lnst.u{color:var(--up)}.lnst.d{color:var(--dn)}
+.lnact{display:flex;gap:2px}
+.lnact button{width:32px;height:32px;border:0;border-radius:6px;background:transparent;display:grid;place-items:center;color:var(--muted)}
+.lnact button:hover{background:color-mix(in srgb,var(--sky) 18%,transparent);color:var(--ink)}
+.lnact button.on{color:var(--acc)}
+.lnact svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.ind{display:grid;grid-template-columns:auto minmax(0,1fr) 92px;gap:8px;align-items:center;padding:4px 0}
+.ind label{display:flex;align-items:center;gap:8px;cursor:pointer;min-height:36px}
+.ind input[type=checkbox]{width:18px;height:18px;accent-color:var(--acc)}
+.ind input[type=text]{width:92px;min-height:34px;border:1px solid var(--line);border-radius:6px;background:var(--bg);padding:0 6px;font-size:14px}
+.ind .grp{grid-column:1/-1;font-size:12px;color:var(--muted);margin-top:6px}
+.row2{display:flex;flex-wrap:wrap;gap:8px}
+.row2 .btn{border-color:var(--line);background:var(--bg);min-height:38px;font-size:14px}
+.near{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);margin-bottom:8px}
+.near input{width:70px}
+details{font-size:14px;color:var(--muted)}details summary{cursor:pointer;color:var(--ink);font-weight:600;min-height:36px;display:flex;align-items:center}
+details li{margin-bottom:4px}
+kbd{border:1px solid var(--line);border-radius:4px;padding:0 4px;font-size:12px}
+@media (max-width:900px){
+  body{height:auto}.work{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 64vh auto;height:auto;flex:none}
+  .tools{flex-direction:row;flex-wrap:wrap;justify-content:center;border-right:0;border-bottom:1px solid var(--line)}
+  .tools hr{width:1px;height:30px;border-top:0;border-left:1px solid var(--line);margin:0 6px}
+  .side{border-left:0;border-top:1px solid var(--line)}
+}
+</style>
+  <aside class="side" id="side">
+    <h3>Сводка <small id="tfLabel"></small></h3>
+    <div id="stats"><p class="empty">Файл не загружен.</p></div>
+
+    <h3>Линии <small id="lnCount"></small></h3>
+    <div class="near"><label for="near">Сигнал «рядом», если до линии не больше</label><input type="number" id="near" min="0.1" max="20" step="0.1" value="1"> %</div>
+    <div id="lines"><p class="empty">Выберите инструмент слева и кликните по графику: отрезок и луч ставятся двумя кликами, канал тремя.</p></div>
+
+    <h3>Индикаторы</h3>
+    <div id="inds"></div>
+
+    <h3>Обмен линиями</h3>
+    <p class="empty">JSON с линиями тикера: его можно сохранить, перенести на другой компьютер или отдать боту для оповещений.</p>
+    <div class="row2">
+      <button class="btn" id="exp" type="button">Выгрузить JSON</button>
+      <label class="btn" for="impFile">Загрузить JSON</label>
+      <input type="file" id="impFile" accept=".json,application/json" hidden>
+    </div>
+
+    <h3>Справка</h3>
+    <details>
+      <summary>Как рисовать и править линии</summary>
+      <ul>
+        <li>Инструмент слева, затем клики по графику. После последней точки линия готова, и снова включается курсор.</li>
+        <li>Линию можно потянуть за точку или за саму линию. Клик выделяет её, <kbd>Delete</kbd> удаляет выделенную, правый клик по линии тоже удаляет.</li>
+        <li><kbd>Esc</kbd> отменяет недорисованную линию.</li>
+        <li>Магнит притягивает точку к ценам свечи (открытие, максимум, минимум, закрытие).</li>
+        <li>Линии хранятся в этом браузере отдельно для каждого тикера и остаются при смене таймфрейма.</li>
+        <li>Время на графике по Астане (UTC+5).</li>
+        <li>Наклонные линии строятся по номерам свечей, как в терминалах. На другом таймфрейме ночные разрывы сжимаются иначе, поэтому наклонная линия может немного сдвинуться. Горизонтали и зоны не сдвигаются.</li>
+      </ul>
+    </details>
+  </aside>
+</main>
+
+<style>
+.modal{position:fixed;inset:0;background:rgba(5,14,26,.55);display:grid;place-items:center;padding:16px;z-index:50}
+.modal[hidden]{display:none}
+.mbox{background:var(--bg);color:var(--ink);border-radius:14px;max-width:760px;width:100%;max-height:90vh;display:flex;flex-direction:column;gap:12px;padding:18px;box-shadow:0 20px 60px rgba(0,0,0,.35)}
+.mbox h4{font:600 20px/1.2 Outfit,Inter,sans-serif;margin:0;display:flex;align-items:center}
+.mbox h4 button{margin-left:auto;width:40px;height:40px;border:0;background:transparent;font-size:24px;border-radius:8px}
+.mbox textarea{width:100%;min-height:300px;flex:1;border:1px solid var(--line);border-radius:8px;background:var(--panel);font:13px/1.45 ui-monospace,Consolas,monospace;padding:10px;resize:vertical}
+.mbox img{max-width:100%;max-height:60vh;border:1px solid var(--line);border-radius:8px;align-self:center}
+.mbox .row2 .btn{background:var(--panel)}
+.mbox p{margin:0;color:var(--muted);font-size:14px}
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;z-index:60;max-width:90vw}
+.toast[hidden]{display:none}
+</style>
+<div class="modal" id="modal" hidden>
+  <div class="mbox" role="dialog" aria-modal="true" aria-labelledby="mTitle">
+    <h4><span id="mTitle"></span><button type="button" id="mClose" aria-label="Закрыть">×</button></h4>
+    <div id="mBody" style="display:flex;flex-direction:column;gap:12px;min-height:0"></div>
+  </div>
+</div>
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script src="vendor/klinecharts.min.js"></script>
+<script>
+{
+// ---------- константы ----------
+const OFF = 5 * 3600e3;            // Казахстан: UTC+5
+const TZ = 'Asia/Almaty';
+const UP = '#12a36d', DN = '#e5484d', FLAT = '#8796a8';
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ls = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+};
+
+const ICON = {
+  cursor: '<path d="M5 3l11 6.5-4.8 1.3L14 16.5l-2.2 1-2.6-5.6L5 15z"/>',
+  segment: '<circle cx="4" cy="16" r="1.8"/><circle cx="16" cy="4" r="1.8"/><path d="M5.3 14.7l9.4-9.4"/>',
+  rayLine: '<circle cx="4" cy="16" r="1.8"/><path d="M5.3 14.7L19 1"/>',
+  straightLine: '<path d="M1 19L19 1"/>',
+  horizontalStraightLine: '<path d="M1 10h18"/>',
+  horizontalRayLine: '<circle cx="4" cy="10" r="1.8"/><path d="M6 10h13"/>',
+  verticalStraightLine: '<path d="M10 1v18"/>',
+  priceLine: '<path d="M1 10h10"/><path d="M11 6.5h7.5v7H11z"/>',
+  parallelStraightLine: '<path d="M1 13L13 1M7 19L19 7"/>',
+  priceChannelLine: '<path d="M1 10L10 1M5 15L15 5M10 19L19 10"/>',
+  fibonacciLine: '<path d="M2 3h16M2 7h16M2 10.5h16M2 17h16"/>',
+  zone: '<rect x="2.5" y="6" width="15" height="8" rx="1"/>',
+  simpleAnnotation: '<path d="M3 3.5h14v9.5H9l-4 3.5V13H3z"/>',
+  magnet: '<path d="M5 3v7a5 5 0 0010 0V3"/><path d="M5 6h3M12 6h3"/>',
+  eye: '<path d="M1.5 10S5 4 10 4s8.5 6 8.5 6-3.5 6-8.5 6S1.5 10 1.5 10z"/><circle cx="10" cy="10" r="2.5"/>',
+  trash: '<path d="M3 5h14M8 5V3h4v2M5 5l1 12h8l1-12"/>',
+  lock: '<rect x="4" y="9" width="12" height="8" rx="1.5"/><path d="M7 9V6.5a3 3 0 016 0V9"/>',
+  go: '<circle cx="9" cy="9" r="5.5"/><path d="M13 13l4 4"/>',
+  x: '<path d="M5 5l10 10M15 5L5 15"/>'
+};
+const svg = (k, vb = 20) => `<svg viewBox="0 0 ${vb} ${vb}" aria-hidden="true">${ICON[k]}</svg>`;
+
+const TOOLS = [
+  ['cursor', 'Курсор'],
+  ['segment', 'Отрезок'],
+  ['rayLine', 'Луч'],
+  ['straightLine', 'Прямая'],
+  ['horizontalStraightLine', 'Горизонталь'],
+  ['horizontalRayLine', 'Горизонтальный луч'],
+  ['priceLine', 'Ценовая метка'],
+  ['verticalStraightLine', 'Вертикаль'],
+  ['parallelStraightLine', 'Параллельный канал'],
+  ['priceChannelLine', 'Ценовой канал'],
+  ['fibonacciLine', 'Уровни Фибоначчи'],
+  ['zone', 'Зона'],
+  ['simpleAnnotation', 'Заметка']
+];
+const KIND = Object.fromEntries(TOOLS);
+
+const TFS = [
+  { id: 'raw', label: 'Исх.' },
+  { id: '5m', label: '5м', ms: 3e5 },
+  { id: '15m', label: '15м', ms: 9e5 },
+  { id: '30m', label: '30м', ms: 18e5 },
+  { id: '1h', label: '1ч', ms: 36e5 },
+  { id: '4h', label: '4ч', ms: 144e5 },
+  { id: '1D', label: 'День', ms: 864e5 },
+  { id: '1W', label: 'Нед.', approx: 7 * 864e5 },
+  { id: '1M', label: 'Мес.', approx: 30 * 864e5 }
+];
+
+const INDS = [
+  { name: 'MA', label: 'Скользящие средние', main: true, params: '20,50,200' },
+  { name: 'EMA', label: 'EMA', main: true, params: '12,26' },
+  { name: 'BOLL', label: 'Полосы Боллинджера', main: true, params: '20,2' },
+  { name: 'DC', label: 'Канал Дончиана', main: true, params: '50' },
+  { name: 'SAR', label: 'Parabolic SAR', main: true, params: '2,2,20' },
+  { name: 'VOL', label: 'Объём', params: '5,10,20' },
+  { name: 'MACD', label: 'MACD', params: '12,26,9' },
+  { name: 'RSI', label: 'RSI', params: '14' },
+  { name: 'ATR', label: 'ATR (волатильность)', params: '14' }
+];
+
+// ---------- состояние ----------
+let chart = null;
+const datasets = new Map();   // имя файла -> набор
+let ds = null;                // текущий набор
+let src = [];                 // исходные свечи текущего набора
+let bars = [];                // свечи на графике
+let rawStep = 6e4, step = 6e4;
+let tf = 'raw';
+let tool = 'cursor', drawingId = null, selectedId = null;
+let lines = [];
+let rebuilding = false, hidden = false;
+let magnet = 0;               // 0 нет, 1 слабый, 2 сильный
+let color = ls.get('chartlab.v1.color', '#ff7a1a');
+let width = ls.get('chartlab.v1.width', 2);
+let nearPct = ls.get('chartlab.v1.near', 1);
+let candleType = ls.get('chartlab.v1.ctype', 'candle_solid');
+let logScale = ls.get('chartlab.v1.log', false);
+let pp = 2;                   // знаков после запятой
+let indState = ls.get('chartlab.v1.inds', { MA: { on: true, params: '20,50,200' }, VOL: { on: true, params: '5,10,20' } });
+const indPane = {};
+
+const MAGNET = ['normal', 'weak_magnet', 'strong_magnet'];
+const MAGNET_LABEL = ['Магнит выключен', 'Магнит: слабый', 'Магнит: сильный'];
+
+// ---------- форматирование ----------
+const nf = () => new Intl.NumberFormat('ru-RU', { minimumFractionDigits: pp, maximumFractionDigits: pp });
+const fmt = v => (v == null || !isFinite(v)) ? '—' : nf().format(v);
+const pct = v => (v >= 0 ? '+' : '−') + new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Math.abs(v)) + '%';
+const dfFull = new Intl.DateTimeFormat('ru-RU', { timeZone: TZ, day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+const dfDay = new Intl.DateTimeFormat('ru-RU', { timeZone: TZ, day: '2-digit', month: '2-digit', year: 'numeric' });
+const fdate = t => (tf === '1D' || tf === '1W' || tf === '1M' || (tf === 'raw' && rawStep >= 864e5) ? dfDay : dfFull).format(t);
+const isoLocal = t => { const d = new Date(t + OFF); return d.toISOString().slice(0, 19) + '+05:00'; };
+
+let toastTimer = 0;
+function toast(msg, ms = 3200) {
+  const el = $('toast'); el.textContent = msg; el.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, ms);
+}
+
+// ---------- разбор CSV ----------
+function parseDate(s) {
+  s = s.trim().replace(/^"|"$/g, '');
+  if (/^\d{9,11}(\.\d+)?$/.test(s)) return Math.round(parseFloat(s) * 1000);
+  if (/^\d{12,14}$/.test(s)) return parseInt(s, 10);
+  let m = /^(\d{1,2})[.\/](\d{1,2})[.\/](\d{4})(?:[ T,]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(s);
+  if (m) return Date.UTC(+m[3], +m[2] - 1, +m[1], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)) - OFF;
+  m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?\s*(Z|[+-]\d{2}:?\d{2})?$/.exec(s);
+  if (m) {
+    const base = Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+    if (!m[7]) return base - OFF;
+    if (m[7] === 'Z') return base;
+    const z = m[7].replace(':', ''); const sign = z[0] === '-' ? -1 : 1;
+    return base - sign * (parseInt(z.slice(1, 3), 10) * 60 + parseInt(z.slice(3, 5), 10)) * 6e4;
+  }
+  const t = Date.parse(s);
+  return isNaN(t) ? NaN : t;
+}
+
+function guessTicker(name) {
+  let m = /history_(.+?)\.(csv|txt)$/i.exec(name) || /quotes_(.+?)_\d{8}\.(csv|txt)$/i.exec(name);
+  if (m) return m[1];
+  return name.replace(/\.(csv|txt)$/i, '');
+}
+
+function parseCSV(text, name) {
+  text = text.replace(/^\uFEFF/, '');
+  const rows = text.split(/\r?\n/).filter(r => r.trim());
+  if (rows.length < 2) throw new Error('в файле нет строк с данными');
+  const head = rows[0];
+  const sep = [';', ',', '\t'].map(c => [c, head.split(c).length]).sort((a, b) => b[1] - a[1])[0][0];
+  const cols = head.split(sep).map(c => c.trim().replace(/^"|"$/g, ''));
+  const low = cols.map(c => c.toLowerCase());
+  const find = re => low.findIndex(c => re.test(c));
+  let di = find(/^(date|datetime|time|timestamp|дата|время|dt|ts)$/);
+  const ti = low.indexOf('time');
+  const dateAndTime = di >= 0 && low[di] === 'date' && ti >= 0 && ti !== di;
+  if (di < 0) di = 0;
+  const oi = find(/^(open|o|откр\.?|открытие)$/), hi = find(/^(high|h|макс\.?|максимум)$/),
+        li = find(/^(low|l|мин\.?|минимум)$/), ci = find(/^(close|c|закр\.?|закрытие)$/),
+        vi = find(/^(volume|vol|v|объем|объём)$/);
+  const num = x => { if (x == null) return NaN; x = x.trim().replace(/^"|"$/g, '').replace(/\s/g, ''); if (sep !== ',') x = x.replace(',', '.'); return x === '' ? NaN : +x; };
+  const ticker = guessTicker(name);
+  if (oi >= 0 && hi >= 0 && li >= 0 && ci >= 0) {
+    const out = [];
+    for (let r = 1; r < rows.length; r++) {
+      const f = rows[r].split(sep);
+      const t = parseDate(dateAndTime ? f[di] + ' ' + f[ti] : f[di] || '');
+      const b = { timestamp: t, open: num(f[oi]), high: num(f[hi]), low: num(f[li]), close: num(f[ci]), volume: vi >= 0 ? (num(f[vi]) || 0) : 0 };
+      if (isFinite(t) && isFinite(b.open) && isFinite(b.high) && isFinite(b.low) && isFinite(b.close)) out.push(b);
+    }
+    if (!out.length) throw new Error('не удалось прочитать ни одной свечи');
+    return { name, ticker, mode: 'ohlc', bars: merge(out) };
+  }
+  // режим «колонки значений» (например, база курсов MIG)
+  const valueCols = cols.map((c, i) => i).filter(i => i !== di && !(dateAndTime && i === ti));
+  const times = [], vals = valueCols.map(() => []);
+  for (let r = 1; r < rows.length; r++) {
+    const f = rows[r].split(sep);
+    const t = parseDate(dateAndTime ? f[di] + ' ' + f[ti] : f[di] || '');
+    if (!isFinite(t)) continue;
+    times.push(t); valueCols.forEach((ci2, k) => vals[k].push(num(f[ci2])));
+  }
+  const usable = valueCols.map((c, k) => ({ name: cols[c], v: vals[k] })).filter(c => c.v.some(isFinite));
+  if (!times.length || !usable.length) throw new Error('не найдены колонки с датой и ценами');
+  return { name, ticker, mode: 'value', times, columns: usable, col: usable[0].name };
+}
+
+function merge(arr) {
+  arr.sort((a, b) => a.timestamp - b.timestamp);
+  const out = [];
+  for (const b of arr) {
+    const p = out[out.length - 1];
+    if (p && p.timestamp === b.timestamp) { p.high = Math.max(p.high, b.high); p.low = Math.min(p.low, b.low); p.close = b.close; p.volume += b.volume; }
+    else out.push({ ...b });
+  }
+  return out;
+}
+
+function sourceBars(d) {
+  if (d.mode === 'ohlc') return d.bars;
+  const c = d.columns.find(x => x.name === d.col) || d.columns[0];
+  const arr = [];
+  d.times.forEach((t, i) => { const v = c.v[i]; if (isFinite(v)) arr.push({ timestamp: t, open: v, high: v, low: v, close: v, volume: 0 }); });
+  return merge(arr);
+}
+
+// ---------- таймфреймы ----------
+function bucket(tfId) {
+  const t = TFS.find(x => x.id === tfId);
+  if (t.ms) return ts => Math.floor((ts + OFF) / t.ms) * t.ms - OFF;
+  if (tfId === '1W') return ts => { const day = Math.floor((ts + OFF) / 864e5); return (day - ((day + 3) % 7)) * 864e5 - OFF; };
+  return ts => { const d = new Date(ts + OFF); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) - OFF; };
+}
+function resample(arr, tfId) {
+  if (tfId === 'raw') return arr.map(b => ({ ...b }));
+  const key = bucket(tfId); const out = []; let c = null, k = null;
+  for (const b of arr) {
+    const kk = key(b.timestamp);
+    if (kk !== k) { if (c) out.push(c); k = kk; c = { timestamp: kk, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume || 0 }; }
+    else { if (b.high > c.high) c.high = b.high; if (b.low < c.low) c.low = b.low; c.close = b.close; c.volume += b.volume || 0; }
+  }
+  if (c) out.push(c);
+  return out;
+}
+function medianStep(arr) {
+  const d = []; const n = Math.min(arr.length, 4000);
+  for (let i = arr.length - n + 1; i < arr.length; i++) if (i > 0) d.push(arr[i].timestamp - arr[i - 1].timestamp);
+  if (!d.length) return 864e5;
+  d.sort((a, b) => a - b); return d[Math.floor(d.length / 2)] || 6e4;
+}
+function decimals(arr) {
+  let m = 0;
+  for (let i = Math.max(0, arr.length - 400); i < arr.length; i++) {
+    for (const v of [arr[i].open, arr[i].close, arr[i].high, arr[i].low]) {
+      const s = String(v); const p = s.indexOf('.'); if (p >= 0) m = Math.max(m, s.length - p - 1);
+    }
+  }
+  return Math.min(m, 6);
+}
+
+// ---------- индексы и время для линий ----------
+function idxFor(t) {
+  const n = bars.length; if (!n) return 0;
+  if (t < bars[0].timestamp) return Math.round((t - bars[0].timestamp) / step);
+  if (t > bars[n - 1].timestamp) return n - 1 + Math.round((t - bars[n - 1].timestamp) / step);
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (bars[mid].timestamp <= t) lo = mid; else hi = mid; }
+  return (t - bars[lo].timestamp) <= (bars[hi].timestamp - t) ? lo : hi;
+}
+function tFor(p) {
+  const n = bars.length;
+  if (typeof p.dataIndex === 'number') {
+    const i = p.dataIndex;
+    if (i >= 0 && i < n) return bars[i].timestamp;
+    if (i >= n) return bars[n - 1].timestamp + (i - n + 1) * step;
+    return bars[0].timestamp + i * step;
+  }
+  return typeof p.timestamp === 'number' ? p.timestamp : bars[n - 1].timestamp;
+}
+
+// ---------- график ----------
+klinecharts.registerLocale('ru-RU', { time: 'Время: ', open: 'Откр.: ', high: 'Макс.: ', low: 'Мин.: ', close: 'Закр.: ', volume: 'Объём: ', change: 'Изм.: ', turnover: 'Оборот: ' });
+
+klinecharts.registerIndicator({
+  name: 'DC', shortName: 'Дончиан', series: 'price', precision: 2, calcParams: [50], shouldOhlc: false,
+  figures: [
+    { key: 'up', title: 'Верх: ', type: 'line' },
+    { key: 'mid', title: 'Сред.: ', type: 'line' },
+    { key: 'dn', title: 'Низ: ', type: 'line' }
+  ],
+  // канал по предыдущим N свечам, как в стратегии пробоя: закрытие выше «Верха» = пробой
+  calc: (list, ind) => {
+    const n = Math.max(1, ind.calcParams[0] | 0);
+    return list.map((k, i) => {
+      if (i < n) return {};
+      let hi = -Infinity, lo = Infinity;
+      for (let j = i - n; j < i; j++) { if (list[j].high > hi) hi = list[j].high; if (list[j].low < lo) lo = list[j].low; }
+      return { up: hi, dn: lo, mid: (hi + lo) / 2 };
+    });
+  }
+});
+klinecharts.registerIndicator({
+  name: 'ATR', shortName: 'ATR', precision: 2, calcParams: [14],
+  figures: [{ key: 'atr', title: 'ATR: ', type: 'line' }],
+  calc: (list, ind) => {
+    const n = Math.max(1, ind.calcParams[0] | 0); let atr = null, sum = 0;
+    return list.map((k, i) => {
+      const pc = i ? list[i - 1].close : k.close;
+      const tr = Math.max(k.high - k.low, Math.abs(k.high - pc), Math.abs(k.low - pc));
+      if (i < n) { sum += tr; if (i === n - 1) { atr = sum / n; return { atr }; } return {}; }
+      atr = (atr * (n - 1) + tr) / n; return { atr };
+    });
+  }
+});
+klinecharts.registerOverlay({
+  name: 'zone', totalStep: 3, needDefaultPointFigure: true, needDefaultXAxisFigure: true, needDefaultYAxisFigure: true,
+  createPointFigures: ({ coordinates }) => {
+    if (coordinates.length < 2) return [];
+    const [a, b] = coordinates;
+    return [{ type: 'polygon', attrs: { coordinates: [{ x: a.x, y: a.y }, { x: b.x, y: a.y }, { x: b.x, y: b.y }, { x: a.x, y: b.y }] }, styles: { style: 'stroke_fill' } }];
+  }
+});
+
+function isDark() {
+  const t = document.documentElement.dataset.theme;
+  if (t === 'dark') return true; if (t === 'light') return false;
+  return matchMedia('(prefers-color-scheme: dark)').matches;
+}
+function chartStyles() {
+  const dark = isDark(); const g = dark ? '#18283e' : '#edf2f7';
+  const L = c => ({ style: 'solid', smooth: false, size: 1, dashedValue: [2, 2], color: c });
+  return {
+    grid: { horizontal: { color: g }, vertical: { color: g } },
+    candle: {
+      type: candleType,
+      bar: { upColor: UP, downColor: DN, noChangeColor: FLAT, upBorderColor: UP, downBorderColor: DN, noChangeBorderColor: FLAT, upWickColor: UP, downWickColor: DN, noChangeWickColor: FLAT },
+      area: { lineSize: 2, lineColor: '#4fb3e8', value: 'close', backgroundColor: [{ offset: 0, color: 'rgba(79,179,232,0.28)' }, { offset: 1, color: 'rgba(79,179,232,0.02)' }] },
+      priceMark: { last: { upColor: UP, downColor: DN, noChangeColor: FLAT } },
+      tooltip: { showRule: innerWidth < 600 ? 'follow_cross' : 'always', showType: 'standard' }
+    },
+    indicator: { lines: [L('#ff7a1a'), L('#4fb3e8'), L('#9b6bff'), L('#d4a106'), L('#e5484d')] },
+    yAxis: { type: logScale ? 'log' : 'normal' }
+  };
+}
+function applyTheme() {
+  if (!chart) return;
+  chart.setStyles(isDark() ? 'dark' : 'light');
+  chart.setStyles(chartStyles());
+}
+
+function initChart() {
+  chart = klinecharts.init('chart', { locale: 'ru-RU', timezone: TZ });
+  applyTheme();
+  new ResizeObserver(() => chart && chart.resize()).observe($('chart'));
+}
+
+// ---------- стили линий ----------
+function hexA(hex, a) {
+  const h = hex.replace('#', ''); const n = parseInt(h.length === 3 ? h.split('').map(c => c + c).join('') : h, 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+function ovStyles(c, w) {
+  return {
+    line: { color: c, size: w },
+    polygon: { color: hexA(c, 0.14), borderColor: c, borderSize: w, style: 'stroke_fill' },
+    point: { color: c, borderColor: hexA(c, 0.35), activeColor: c, activeBorderColor: hexA(c, 0.35) },
+    text: { color: '#fff', backgroundColor: c, borderColor: c },
+    rectText: { color: '#fff', backgroundColor: c, borderColor: c }
+  };
+}
+
+const callbacks = {
+  onDrawEnd: e => { capture(e.overlay); if (e.overlay.id === drawingId) drawingId = null; setTool('cursor'); return false; },
+  onPressedMoveEnd: e => { capture(e.overlay); return false; },
+  onRemoved: e => {
+    if (rebuilding) return false;
+    const id = e.overlay.id;
+    if (id === drawingId) drawingId = null;
+    if (lines.some(r => r.id === id)) { lines = lines.filter(r => r.id !== id); saveLines(); }
+    if (selectedId === id) selectedId = null;
+    renderLines(); return false;
+  },
+  onSelected: e => { selectedId = e.overlay.id; renderLines(); return false; },
+  onDeselected: e => { if (selectedId === e.overlay.id) { selectedId = null; renderLines(); } return false; }
+};
+
+function capture(o) {
+  if (!o || !bars.length) return;
+  const pts = (o.points || []).map(p => ({ t: tFor(p), v: p.value }));
+  let r = lines.find(x => x.id === o.id);
+  if (!r) {
+    const same = lines.filter(x => x.kind === o.name).length + 1;
+    r = { id: o.id, kind: o.name, label: o.name === 'simpleAnnotation' ? 'Заметка' : `${KIND[o.name] || o.name} ${same}`, color, width, lock: false, pts };
+    lines.push(r);
+  } else r.pts = pts;
+  saveLines(); renderLines();
+}
+
+function linesKey() { return ds ? 'chartlab.v1.lines.' + ds.ticker + (ds.mode === 'value' ? ':' + ds.col : '') : null; }
+function saveLines() { const k = linesKey(); if (k) ls.set(k, lines); }
+
+function createFromRecord(r) {
+  chart.createOverlay({
+    id: r.id, name: r.kind, lock: !!r.lock, visible: !hidden, mode: MAGNET[magnet],
+    points: r.pts.map(p => ({ dataIndex: idxFor(p.t), value: p.v })),
+    styles: ovStyles(r.color, r.width),
+    extendData: r.kind === 'simpleAnnotation' ? r.label : undefined,
+    ...callbacks
+  });
+}
+function restoreLines() {
+  rebuilding = true;
+  try { chart.removeOverlay(); } catch (e) {}
+  rebuilding = false;
+  drawingId = null; selectedId = null;
+  for (const r of lines) { try { createFromRecord(r); } catch (e) { console.warn('линия не восстановлена', r, e); } }
+  renderLines();
+}
+
+// ---------- инструменты ----------
+function setTool(t) {
+  tool = t;
+  document.querySelectorAll('#tools [data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
+  const h = $('hint');
+  if (t === 'cursor') { h.hidden = true; return; }
+  const steps = { segment: 2, rayLine: 2, straightLine: 2, parallelStraightLine: 3, priceChannelLine: 3, fibonacciLine: 2, zone: 2, simpleAnnotation: 1 };
+  const n = steps[t] || 1;
+  h.textContent = `${KIND[t]}: ${n === 1 ? 'один клик по графику' : n + ' клика по графику'}. Esc — отмена`;
+  h.hidden = false;
+}
+function startTool(t) {
+  if (drawingId) { try { chart.removeOverlay(drawingId); } catch (e) {} drawingId = null; }
+  setTool(t);
+  if (t === 'cursor' || !chart || !bars.length) { if (t !== 'cursor' && !bars.length) { toast('Сначала откройте файл с котировками'); setTool('cursor'); } return; }
+  const id = 'ln' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  chart.createOverlay({
+    id, name: t, mode: MAGNET[magnet], styles: ovStyles(color, width),
+    extendData: t === 'simpleAnnotation' ? 'Заметка' : undefined, ...callbacks
+  });
+  drawingId = id;
+}
+
+function renderTools() {
+  const html = TOOLS.map(([id, name]) => `<button type="button" data-tool="${id}" title="${name}" aria-label="${name}">${svg(id)}</button>`).join('') +
+    `<hr><button type="button" id="mag" title="${MAGNET_LABEL[magnet]}" aria-label="${MAGNET_LABEL[magnet]}">${svg('magnet')}</button>` +
+    `<input type="color" id="col" value="${color}" title="Цвет новой линии" aria-label="Цвет линии">` +
+    `<select id="wid" title="Толщина линии" aria-label="Толщина линии">${[1, 2, 3, 4].map(w => `<option value="${w}"${w === width ? ' selected' : ''}>${w}</option>`).join('')}</select>` +
+    `<button type="button" id="hide" title="Скрыть линии" aria-label="Скрыть линии">${svg('eye')}</button>` +
+    `<button type="button" id="clear" class="danger" title="Удалить все линии тикера" aria-label="Удалить все линии">${svg('trash')}</button>`;
+  $('tools').innerHTML = html;
+  setTool(tool); updateMagnet();
+}
+function updateMagnet() {
+  const b = $('mag'); if (!b) return;
+  b.classList.toggle('on', magnet > 0); b.title = MAGNET_LABEL[magnet]; b.setAttribute('aria-label', MAGNET_LABEL[magnet]);
+  b.style.opacity = magnet === 1 ? '.75' : '';
+}
+
+// ---------- уровни линий на последней свече ----------
+function levelsAt(r, x) {
+  const P = r.pts.map(p => ({ i: idxFor(p.t), v: p.v }));
+  const at = (a, b) => b.i === a.i ? null : a.v + (b.v - a.v) * (x - a.i) / (b.i - a.i);
+  const [a, b, c] = P;
+  switch (r.kind) {
+    case 'segment': { if (!b) return null; const lo = Math.min(a.i, b.i), hi = Math.max(a.i, b.i); return x < lo || x > hi ? { off: true } : { v: [at(a, b)] }; }
+    case 'rayLine': { if (!b) return null; if ((x - a.i) * (b.i - a.i) < 0) return { off: true }; return { v: [at(a, b)] }; }
+    case 'straightLine': return b ? { v: [at(a, b)] } : null;
+    case 'horizontalStraightLine': case 'priceLine': return { v: [a.v] };
+    case 'horizontalRayLine': { if (b && (x - a.i) * (b.i - a.i) < 0) return { off: true }; return { v: [a.v] }; }
+    case 'parallelStraightLine': case 'priceChannelLine': {
+      if (!b || !c) return null; const base = at(a, b); if (base == null) return null;
+      const off = c.v - (a.v + (b.v - a.v) * (c.i - a.i) / (b.i - a.i));
+      const v = r.kind === 'priceChannelLine' ? [base + off, base, base - off] : [base, base + off];
+      return { v, channel: true };
+    }
+    case 'fibonacciLine': { if (!b) return null; return { v: [1, 0.786, 0.618, 0.5, 0.382, 0.236, 0].map(q => b.v + (a.v - b.v) * q), fib: true }; }
+    case 'zone': return b ? { v: [Math.max(a.v, b.v), Math.min(a.v, b.v)], channel: true } : null;
+    default: return null;
+  }
+}
+const FIBQ = ['100%', '78,6%', '61,8%', '50%', '38,2%', '23,6%', '0%'];
+
+function lineStatus(r) {
+  const n = bars.length; if (!n) return { text: '', cls: '' };
+  const x = n - 1, c = bars[x].close, pc = n > 1 ? bars[x - 1].close : c;
+  const L = levelsAt(r, x);
+  if (!L) return { text: 'уровня нет', cls: '', lvl: null };
+  if (L.off) return { text: 'линия не доходит до последней свечи', cls: '', lvl: null };
+  const vals = L.v.filter(v => v != null && isFinite(v));
+  if (!vals.length) return { text: 'уровня нет', cls: '', lvl: null };
+  const Lp = levelsAt(r, x - 1);
+  if (L.fib) {
+    let k = 0; vals.forEach((v, i) => { if (Math.abs(c - v) < Math.abs(c - vals[k])) k = i; });
+    const d = (c - vals[k]) / vals[k] * 100;
+    return { text: `ближайший уровень ${FIBQ[k]} (${fmt(vals[k])}): цена ${d >= 0 ? 'выше' : 'ниже'} на ${pct(Math.abs(d)).slice(1)}`, cls: Math.abs(d) <= nearPct ? 'hot' : '', lvl: vals[k] };
+  }
+  if (L.channel) {
+    const top = Math.max(...vals), bot = Math.min(...vals);
+    const pv = Lp && !Lp.off ? Lp.v.filter(v => v != null) : null;
+    const ptop = pv && pv.length ? Math.max(...pv) : top, pbot = pv && pv.length ? Math.min(...pv) : bot;
+    if (pc <= ptop && c > top) return { text: `пробой верхней границы на последней свече (${fmt(top)})`, cls: 'u', lvl: top };
+    if (pc >= pbot && c < bot) return { text: `пробой нижней границы на последней свече (${fmt(bot)})`, cls: 'd', lvl: bot };
+    if (c > top) return { text: `цена выше канала на ${pct((c - top) / top * 100).slice(1)}`, cls: (c - top) / top * 100 <= nearPct ? 'hot' : '', lvl: top };
+    if (c < bot) return { text: `цена ниже канала на ${pct((bot - c) / bot * 100).slice(1)}`, cls: (bot - c) / bot * 100 <= nearPct ? 'hot' : '', lvl: bot };
+    const dt = (top - c) / c * 100, db = (c - bot) / c * 100;
+    return { text: `внутри: до верха ${pct(dt).slice(1)}, до низа ${pct(db).slice(1)}`, cls: Math.min(dt, db) <= nearPct ? 'hot' : '', lvl: top };
+  }
+  const lv = vals[0]; const prev = Lp && !Lp.off && Lp.v[0] != null ? Lp.v[0] : lv;
+  if (pc <= prev && c > lv) return { text: 'пробой вверх на последней свече', cls: 'u', lvl: lv };
+  if (pc >= prev && c < lv) return { text: 'пробой вниз на последней свече', cls: 'd', lvl: lv };
+  const d = (c - lv) / lv * 100;
+  const near = Math.abs(d) <= nearPct;
+  return { text: `${near ? 'цена рядом: ' : 'цена '}${d >= 0 ? 'выше' : 'ниже'} на ${pct(Math.abs(d)).slice(1)}`, cls: near ? 'hot' : '', lvl: lv };
+}
+
+function renderLines() {
+  const box = $('lines');
+  $('lnCount').textContent = lines.length ? `${lines.length} шт.` : '';
+  if (!lines.length) { box.innerHTML = '<p class="empty">Выберите инструмент слева и кликните по графику: отрезок и луч ставятся двумя кликами, канал тремя.</p>'; return; }
+  box.innerHTML = lines.map(r => {
+    const s = lineStatus(r);
+    return `<div class="ln${r.id === selectedId ? ' sel' : ''}" data-id="${esc(r.id)}">
+      <input type="color" value="${esc(r.color)}" data-act="color" aria-label="Цвет линии">
+      <div><input class="lnname" value="${esc(r.label)}" data-act="label" aria-label="Название линии">
+        <div class="lnmeta">${esc(KIND[r.kind] || r.kind)}${s.lvl != null ? ' · ' + fmt(s.lvl) : ''}</div>
+        <div class="lnst ${s.cls}">${esc(s.text)}</div></div>
+      <div class="lnact">
+        <button type="button" data-act="go" title="Показать на графике" aria-label="Показать на графике">${svg('go')}</button>
+        <button type="button" data-act="lock" class="${r.lock ? 'on' : ''}" title="${r.lock ? 'Открепить' : 'Закрепить'}" aria-label="Закрепить">${svg('lock')}</button>
+        <button type="button" data-act="del" title="Удалить" aria-label="Удалить">${svg('x')}</button>
+      </div></div>`;
+  }).join('');
+}
+
+// ---------- индикаторы ----------
+function parseParams(s) { return String(s).split(/[,; ]+/).map(Number).filter(v => isFinite(v) && v > 0); }
+function applyInd(name) {
+  if (!chart) return;
+  const def = INDS.find(x => x.name === name); const st = indState[name];
+  const skip = name === 'VOL' && ds && ds.mode === 'value'; // у курсов MIG нет объёмов
+  if (st && st.on && bars.length && !skip) {
+    const calcParams = parseParams(st.params || def.params);
+    const prec = (name === 'DC' || name === 'ATR' || name === 'MA' || name === 'EMA' || name === 'BOLL' || name === 'SAR') ? pp : undefined;
+    if (indPane[name]) {
+      const ov = { name, calcParams }; if (prec != null) ov.precision = prec;
+      chart.overrideIndicator(ov, indPane[name]);
+    } else {
+      const cr = { name, calcParams }; if (prec != null) cr.precision = prec;
+      const pid = def.main ? chart.createIndicator(cr, true, { id: 'candle_pane' }) : chart.createIndicator(cr, false, { height: 110 });
+      if (pid) indPane[name] = def.main ? 'candle_pane' : pid;
+    }
+  } else if (indPane[name]) {
+    chart.removeIndicator(indPane[name], name); delete indPane[name];
+  }
+}
+function renderInds() {
+  const row = d => {
+    const st = indState[d.name] || {};
+    return `<div class="ind"><label><input type="checkbox" data-ind="${d.name}"${st.on ? ' checked' : ''}> ${d.label}</label><span></span>
+      <input type="text" data-par="${d.name}" value="${esc(st.params || d.params)}" aria-label="Параметры ${d.label}" title="Параметры через запятую"></div>`;
+  };
+  $('inds').innerHTML = '<div class="ind"><span class="grp">На графике цены</span></div>' + INDS.filter(d => d.main).map(row).join('') +
+    '<div class="ind"><span class="grp">Отдельные панели</span></div>' + INDS.filter(d => !d.main).map(row).join('');
+}
+
+// ---------- сводка ----------
+function renderStats() {
+  const n = bars.length;
+  if (!n) { $('stats').innerHTML = '<p class="empty">Файл не загружен.</p>'; return; }
+  const last = bars[n - 1], prev = n > 1 ? bars[n - 2] : last;
+  const ch = (last.close - prev.close) / prev.close * 100;
+  let hi = bars[0], lo = bars[0];
+  for (const b of bars) { if (b.high > hi.high) hi = b; if (b.low < lo.low) lo = b; }
+  const first = bars[0];
+  const tot = (last.close - first.open) / first.open * 100;
+  $('stats').innerHTML = `
+    <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:6px">
+      <span class="big">${fmt(last.close)}</span><span class="chg ${ch >= 0 ? 'u' : 'd'}">${pct(ch)} за свечу</span>
+    </div>
+    <dl class="stats">
+      <dt>Тикер</dt><dd>${esc(ds.ticker)}${ds.mode === 'value' ? ' · ' + esc(ds.col) : ''}</dd>
+      <dt>Последняя свеча</dt><dd>${fdate(last.timestamp)}</dd>
+      <dt>Период</dt><dd>${dfDay.format(first.timestamp)} – ${dfDay.format(last.timestamp)}</dd>
+      <dt>Свечей</dt><dd>${n.toLocaleString('ru-RU')}${tf !== 'raw' ? ' из ' + src.length.toLocaleString('ru-RU') : ''}</dd>
+      <dt>Максимум</dt><dd>${fmt(hi.high)} · ${dfDay.format(hi.timestamp)}</dd>
+      <dt>Минимум</dt><dd>${fmt(lo.low)} · ${dfDay.format(lo.timestamp)}</dd>
+      <dt>За весь период</dt><dd class="chg ${tot >= 0 ? 'u' : 'd'}">${pct(tot)}</dd>
+    </dl>`;
+  const t = TFS.find(x => x.id === tf);
+  $('tfLabel').textContent = tf === 'raw' ? 'исходные свечи' : 'свечи: ' + t.label;
+}
+
+// ---------- переключение данных ----------
+function renderTfs() {
+  $('tfs').innerHTML = TFS.map(t => {
+    const dis = t.id !== 'raw' && (t.ms || t.approx) < rawStep * 0.99;
+    return `<button type="button" data-tf="${t.id}" class="${t.id === tf ? 'on' : ''}"${dis ? ' disabled' : ''}>${t.label}</button>`;
+  }).join('');
+}
+function tfStep() { const t = TFS.find(x => x.id === tf); return t.ms || t.approx || rawStep; }
+
+function showData(keepView) {
+  bars = resample(src, tf);
+  step = tf === 'raw' ? rawStep : tfStep();
+  pp = decimals(src);
+  chart.setPriceVolumePrecision(pp, 0);
+  chart.applyNewData(bars);
+  for (const name of Object.keys(indPane)) { try { chart.removeIndicator(indPane[name], name); } catch (e) {} delete indPane[name]; }
+  INDS.forEach(d => applyInd(d.name));
+  restoreLines();
+  renderTfs(); renderStats();
+  ls.set('chartlab.v1.tf.' + linesKey(), tf);
+}
+
+function selectDataset(name) {
+  ds = datasets.get(name); if (!ds) return;
+  src = sourceBars(ds);
+  rawStep = medianStep(src);
+  const saved = ls.get('chartlab.v1.tf.' + linesKey(), null);
+  const ok = id => { const t = TFS.find(x => x.id === id); return t && (id === 'raw' || (t.ms || t.approx) >= rawStep * 0.99); };
+  tf = saved && ok(saved) ? saved : (ds.mode === 'value' ? '1D' : (src.length > 40000 ? '1h' : 'raw'));
+  if (!ok(tf)) tf = 'raw';
+  lines = ls.get(linesKey(), []);
+  $('drop').hidden = true;
+  const sel = $('dsSel');
+  sel.innerHTML = [...datasets.keys()].map(k => `<option value="${esc(k)}"${k === name ? ' selected' : ''} title="${esc(k)}">${esc(datasets.get(k).ticker)}</option>`).join('');
+  sel.hidden = false;
+  const cs = $('colSel');
+  if (ds.mode === 'value') {
+    cs.innerHTML = ds.columns.map(c => `<option${c.name === ds.col ? ' selected' : ''}>${esc(c.name)}</option>`).join('');
+    cs.hidden = false;
+  } else cs.hidden = true;
+  showData();
+  chart.scrollToRealTime();
+}
+
+async function loadFiles(files) {
+  let lastName = null;
+  for (const f of files) {
+    try {
+      toast(`Читаю ${f.name}…`, 6000);
+      const text = await f.text();
+      const d = parseCSV(text, f.name);
+      datasets.set(f.name, d); lastName = f.name;
+      const cnt = d.mode === 'ohlc' ? d.bars.length : d.times.length;
+      toast(`${f.name}: ${cnt.toLocaleString('ru-RU')} строк`);
+    } catch (e) {
+      toast(`${f.name}: ${e.message || e}`, 6000);
+    }
+  }
+  if (lastName) selectDataset(lastName);
+}
+
+function demoData() {
+  // выдуманный ряд для знакомства с инструментом
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const out = []; let p = 1000;
+  let t = Date.UTC(2025, 0, 6, 11, 30) - OFF;
+  for (let d = 0; d < 420; d++) {
+    const day = new Date(t + OFF).getUTCDay();
+    if (day !== 0 && day !== 6) {
+      const drift = Math.sin(d / 55) * 0.004 + 0.0006;
+      const o = p; const c = o * (1 + drift + (rnd() - 0.5) * 0.035);
+      const h = Math.max(o, c) * (1 + rnd() * 0.012), l = Math.min(o, c) * (1 - rnd() * 0.012);
+      out.push({ timestamp: t, open: +o.toFixed(2), high: +h.toFixed(2), low: +l.toFixed(2), close: +c.toFixed(2), volume: Math.round(200 + rnd() * 1800) });
+      p = c;
+    }
+    t += 864e5;
+  }
+  datasets.set('пример.csv', { name: 'пример.csv', ticker: 'ПРИМЕР', mode: 'ohlc', bars: out });
+  selectDataset('пример.csv');
+  toast('Пример на выдуманных данных: попробуйте нарисовать линию');
+}
+
+// ---------- сохранение файлов ----------
+// На claude.ai страница сохраняет файлы через платформу, в локальном файле — обычной ссылкой
+let dlPromise = null;
+async function saveFile(name, data, mime) {
+  try {
+    if (window.claude && typeof window.claude.use === 'function') {
+      dlPromise = dlPromise || window.claude.use('downloads');
+      const dl = await dlPromise;
+      if (dl) {
+        try { await dl.save({ filename: name, data }); toast('Файл сохранён'); }
+        catch (e) { toast(e && e.code === 'declined' ? 'Сохранение отменено' : 'Не удалось сохранить файл'); }
+        return;
+      }
+    }
+  } catch (e) {}
+  const blob = data instanceof Blob ? data : new Blob([data], { type: mime });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+// ---------- модальное окно ----------
+function openModal(title, html) { $('mTitle').textContent = title; $('mBody').innerHTML = html; $('modal').hidden = false; }
+function closeModal() { $('modal').hidden = true; $('mBody').innerHTML = ''; }
+
+function exportJSON() {
+  if (!ds) { toast('Сначала откройте файл'); return; }
+  const data = {
+    format: 'chart-lab-lines/1',
+    ticker: ds.ticker,
+    column: ds.mode === 'value' ? ds.col : undefined,
+    source_file: ds.name,
+    timeframe: tf,
+    timezone: TZ,
+    exported_at: isoLocal(Date.now()),
+    near_pct: nearPct,
+    lines: lines.map(r => {
+      const s = lineStatus(r);
+      return {
+        id: r.id, type: r.kind, label: r.label, color: r.color, width: r.width, locked: !!r.lock,
+        points: r.pts.map(p => ({ time: isoLocal(p.t), timestamp: p.t, price: +(+p.v).toFixed(pp) })),
+        level_now: s.lvl != null ? +s.lvl.toFixed(pp) : null,
+        status_now: s.text
+      };
+    })
+  };
+  const txt = JSON.stringify(data, null, 2);
+  const fname = `lines_${ds.ticker}${ds.mode === 'value' ? '_' + ds.col : ''}.json`;
+  openModal('Линии в JSON', `<p>${lines.length} линий тикера ${esc(ds.ticker)}. Скопируйте текст или скачайте файл ${esc(fname)}.</p>
+    <textarea id="jsonTxt" readonly spellcheck="false">${esc(txt)}</textarea>
+    <div class="row2"><button class="btn" type="button" id="jsonCopy">Копировать</button><button class="btn" type="button" id="jsonSave">Скачать файл</button></div>`);
+  $('jsonSave').onclick = () => saveFile(fname, txt, 'application/json');
+  $('jsonCopy').onclick = async () => {
+    try { await navigator.clipboard.writeText(txt); toast('Скопировано'); }
+    catch (e) { const ta = $('jsonTxt'); ta.focus(); ta.select(); toast('Выделил текст: нажмите Ctrl+C'); }
+  };
+}
+
+function importJSON(text) {
+  let data;
+  try { data = JSON.parse(text); } catch (e) { toast('Это не JSON'); return; }
+  if (!data || !Array.isArray(data.lines)) { toast('В файле нет списка линий'); return; }
+  const recs = data.lines.filter(l => l && l.type && Array.isArray(l.points)).map(l => ({
+    id: String(l.id || ('ln' + Math.random().toString(36).slice(2, 10))),
+    kind: String(l.type), label: String(l.label || KIND[l.type] || l.type),
+    color: /^#[0-9a-f]{6}$/i.test(l.color) ? l.color : '#ff7a1a', width: Math.min(4, Math.max(1, +l.width || 2)), lock: !!l.locked,
+    pts: l.points.map(p => ({ t: typeof p.timestamp === 'number' ? p.timestamp : parseDate(String(p.time || '')), v: +p.price })).filter(p => isFinite(p.t) && isFinite(p.v))
+  })).filter(r => KIND[r.kind] && r.pts.length);
+  const key = 'chartlab.v1.lines.' + data.ticker + (data.column ? ':' + data.column : '');
+  if (ds && key === linesKey()) {
+    const ids = new Set(lines.map(r => r.id));
+    lines = lines.concat(recs.filter(r => !ids.has(r.id)));
+    saveLines(); restoreLines();
+    toast(`Загружено линий: ${recs.length}`);
+  } else {
+    const old = ls.get(key, []); const ids = new Set(old.map(r => r.id));
+    ls.set(key, old.concat(recs.filter(r => !ids.has(r.id))));
+    toast(`Линии сохранены для ${data.ticker}: откройте его файл, чтобы увидеть их`, 5000);
+  }
+}
+
+function snapshot() {
+  if (!bars.length) { toast('Сначала откройте файл'); return; }
+  const url = chart.getConvertPictureUrl(true, 'png', isDark() ? '#0b1726' : '#ffffff');
+  const fname = `${ds.ticker}_${tf}.png`;
+  openModal('Снимок графика', `<img src="${url}" alt="Снимок графика ${esc(ds.ticker)}">
+    <div class="row2"><button class="btn" type="button" id="pngSave">Скачать PNG</button></div>
+    <p>Если кнопка не сработала, нажмите на картинку правой кнопкой и выберите «Сохранить изображение».</p>`);
+  $('pngSave').onclick = () => {
+    const b64 = url.split(',')[1] || ''; const bin = atob(b64); const u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    saveFile(fname, new Blob([u8], { type: 'image/png' }), 'image/png');
+  };
+}
+
+// ---------- события ----------
+initChart();
+renderTools();
+renderInds();
+renderTfs();
+$('ctype').value = candleType;
+$('logc').checked = logScale;
+$('near').value = nearPct;
+
+$('file').addEventListener('change', e => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) loadFiles(fs); });
+$('demo').addEventListener('click', demoData);
+$('dsSel').addEventListener('change', e => selectDataset(e.target.value));
+$('colSel').addEventListener('change', e => { if (!ds) return; ds.col = e.target.value; selectDataset(ds.name); });
+$('tfs').addEventListener('click', e => { const b = e.target.closest('[data-tf]'); if (!b || b.disabled || !ds) return; tf = b.dataset.tf; showData(); chart.scrollToRealTime(); });
+$('ctype').addEventListener('change', e => { candleType = e.target.value; ls.set('chartlab.v1.ctype', candleType); applyTheme(); });
+$('logc').addEventListener('change', e => { logScale = e.target.checked; ls.set('chartlab.v1.log', logScale); applyTheme(); });
+$('png').addEventListener('click', snapshot);
+$('near').addEventListener('change', e => { const v = +e.target.value; if (v > 0) { nearPct = v; ls.set('chartlab.v1.near', v); renderLines(); } });
+
+$('tools').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.tool) { startTool(b.dataset.tool); return; }
+  if (b.id === 'mag') { magnet = (magnet + 1) % 3; updateMagnet(); toast(MAGNET_LABEL[magnet]); return; }
+  if (b.id === 'hide') {
+    hidden = !hidden; b.classList.toggle('on', hidden); b.title = hidden ? 'Показать линии' : 'Скрыть линии';
+    lines.forEach(r => { try { chart.overrideOverlay({ id: r.id, visible: !hidden }); } catch (er) {} });
+    return;
+  }
+  if (b.id === 'clear') {
+    if (!lines.length) { toast('Линий нет'); return; }
+    if (!b.classList.contains('armed')) {
+      b.classList.add('armed'); toast('Нажмите ещё раз, чтобы удалить все линии тикера');
+      setTimeout(() => b.classList.remove('armed'), 3000); return;
+    }
+    b.classList.remove('armed');
+    lines = []; saveLines(); restoreLines(); toast('Все линии удалены');
+  }
+});
+$('tools').addEventListener('input', e => {
+  if (e.target.id === 'col') {
+    color = e.target.value; ls.set('chartlab.v1.color', color);
+    const r = lines.find(x => x.id === selectedId);
+    if (r) { r.color = color; chart.overrideOverlay({ id: r.id, styles: ovStyles(r.color, r.width) }); saveLines(); renderLines(); }
+  }
+});
+$('tools').addEventListener('change', e => {
+  if (e.target.id === 'wid') {
+    width = +e.target.value; ls.set('chartlab.v1.width', width);
+    const r = lines.find(x => x.id === selectedId);
+    if (r) { r.width = width; chart.overrideOverlay({ id: r.id, styles: ovStyles(r.color, r.width) }); saveLines(); }
+  }
+});
+
+$('lines').addEventListener('click', e => {
+  const b = e.target.closest('button[data-act]'); if (!b) return;
+  const id = b.closest('.ln').dataset.id; const r = lines.find(x => x.id === id); if (!r) return;
+  if (b.dataset.act === 'del') { chart.removeOverlay(id); }
+  else if (b.dataset.act === 'lock') { r.lock = !r.lock; chart.overrideOverlay({ id, lock: r.lock }); saveLines(); renderLines(); }
+  else if (b.dataset.act === 'go') {
+    const last = bars[bars.length - 1].timestamp;
+    const t = Math.min(Math.max(...r.pts.map(p => p.t)), last);
+    chart.scrollToTimestamp(t, 300);
+  }
+});
+$('lines').addEventListener('input', e => {
+  if (e.target.dataset.act !== 'color') return;
+  const id = e.target.closest('.ln').dataset.id; const r = lines.find(x => x.id === id); if (!r) return;
+  r.color = e.target.value; chart.overrideOverlay({ id, styles: ovStyles(r.color, r.width) }); saveLines();
+});
+$('lines').addEventListener('change', e => {
+  if (e.target.dataset.act !== 'label') return;
+  const id = e.target.closest('.ln').dataset.id; const r = lines.find(x => x.id === id); if (!r) return;
+  r.label = e.target.value.trim() || KIND[r.kind];
+  if (r.kind === 'simpleAnnotation') chart.overrideOverlay({ id, extendData: r.label });
+  saveLines();
+});
+$('lines').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset.act === 'label') e.target.blur(); });
+
+$('inds').addEventListener('change', e => {
+  const n = e.target.dataset.ind || e.target.dataset.par; if (!n) return;
+  const st = indState[n] || (indState[n] = { on: false, params: INDS.find(d => d.name === n).params });
+  if (e.target.dataset.ind) st.on = e.target.checked;
+  else { const p = parseParams(e.target.value); if (!p.length) { e.target.value = st.params; return; } st.params = p.join(','); e.target.value = st.params; }
+  ls.set('chartlab.v1.inds', indState);
+  applyInd(n);
+});
+$('inds').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset.par) e.target.blur(); });
+
+$('exp').addEventListener('click', exportJSON);
+$('impFile').addEventListener('change', async e => { const f = e.target.files[0]; e.target.value = ''; if (f) importJSON(await f.text()); });
+
+$('mClose').addEventListener('click', closeModal);
+$('modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    if (!$('modal').hidden) { closeModal(); return; }
+    if (drawingId) { try { chart.removeOverlay(drawingId); } catch (er) {} drawingId = null; }
+    setTool('cursor'); return;
+  }
+  const tag = (e.target.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+  if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) { e.preventDefault(); chart.removeOverlay(selectedId); }
+});
+
+// перетаскивание файлов
+const stage = $('stage'), drop = $('drop');
+['dragenter', 'dragover'].forEach(ev => stage.addEventListener(ev, e => { e.preventDefault(); drop.hidden = false; drop.classList.add('over'); }));
+stage.addEventListener('dragleave', e => { if (e.target === drop) { drop.classList.remove('over'); if (bars.length) drop.hidden = true; } });
+stage.addEventListener('drop', e => {
+  e.preventDefault(); drop.classList.remove('over'); if (bars.length) drop.hidden = true;
+  const fs = [...(e.dataTransfer && e.dataTransfer.files || [])];
+  const json = fs.filter(f => /\.json$/i.test(f.name)), csv = fs.filter(f => !/\.json$/i.test(f.name));
+  if (csv.length) loadFiles(csv).then(() => json.forEach(async f => importJSON(await f.text())));
+  else json.forEach(async f => importJSON(await f.text()));
+});
+
+// для отладки из консоли браузера
+window.chartLab = { get chart() { return chart; }, get lines() { return lines; }, get bars() { return bars; } };
+new MutationObserver(applyTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme); } catch (e) {}
+}
+</script>
+</body>
+</html>
