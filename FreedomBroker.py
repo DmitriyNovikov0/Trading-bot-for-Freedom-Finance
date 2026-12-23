@@ -6,11 +6,12 @@ import pandas as pd
 import time # Для экспоненциальной задержки
 from json import dumps as json_dumps
 from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Any, ClassVar
 import logging  # Подключили стандартный модуль логирования
 
 class FreedomBroker:
-    __BROKER_URL: ClassVar[str] = 'https://tradernet.com/freedom24.com'
+    __BROKER_URL: ClassVar[str] = 'https://tradernet.com'
     __BROKER_WEBSOCKET_URL: ClassVar[str] = 'wss://wss.tradernet.com/freedom24.com'
     __UTC: ClassVar[str] = "+04:00" # для перевода времени, сервер по ходу в Астане
     __DURATION_MAP: ClassVar[dict[str, int]] = {
@@ -19,8 +20,8 @@ class FreedomBroker:
         'gtc': 3   # Ордер действует до отмены
     }
 
-
-    def __init__(self, public_key: str = '', private_key: str = '', logger: logging.Logger | None = None, log_dir: str = "logs"):
+    def __init__(self, public_key: str = '', private_key: str = '', logger: logging.Logger | None = None, log_dir: str = "logs",
+                 dry_run: bool = True):
         #для V2 и V3 нужны ключи, ключи генерируются на сайте https://freedom24.com/tradernet-api/auth-api
         self.__public_key = public_key
         self.__private_key = private_key
@@ -33,9 +34,14 @@ class FreedomBroker:
         self.__setup_critical_file_logger()
         self.answer_text = ''
 
+        # Пока True, заявки на покупку/продажу НЕ уходят на биржу, только пишутся в лог.
+        # Для реальной торговли создавайте брокера с dry_run=False.
+        self.dry_run = dry_run
+
         self.login = True
         self.__user_data = {}  # может нужно будет потом
-
+        self.__time_offset: float = 0.0
+        self.__sync_server_time()
 
     @staticmethod
     def __sign(
@@ -70,6 +76,27 @@ class FreedomBroker:
         except Exception as e:
             print(f"Не удалось настроить файловый логгер: {e}")
 
+    def __update_time_offset_from_header(self, date_header: str | None) -> bool:
+        """Обновляет смещение времени по HTTP-заголовку Date от сервера"""
+        if not date_header:
+            return False
+        try:
+            server_ts = parsedate_to_datetime(date_header).timestamp()
+            self.__time_offset = server_ts - time.time()
+            self.logger.info(f"Синхронизация времени с сервером Tradernet: смещение {self.__time_offset:+.1f} сек.")
+            return True
+        except Exception as e:
+            self.logger.warning(f"Не удалось разобрать заголовок Date ({date_header}): {e}")
+            return False
+
+    def __sync_server_time(self) -> None:
+        """Запрашивает текущее время сервера Tradernet для коррекции локальных часов"""
+        try:
+            resp = requests.head(self.__BROKER_URL, timeout=5)
+            self.__update_time_offset_from_header(resp.headers.get('Date'))
+        except Exception as e:
+            self.logger.warning(f"Не удалось синхронизировать время с сервером при старте: {e}")
+
     def __stringify(self, items: list[Any] | dict[Any, Any]) -> str | None:
         """Внутренний метод для безопасного перевода списков/словарей в компактный JSON-строку"""
         try:
@@ -98,35 +125,44 @@ class FreedomBroker:
 
         # Корректно выстраиваем базовый домен. Для заголовков X-NtApi базовый URL должен быть https://tradernet.com
         # Очищаем базовый URL от возможных хвостов вроде /api/ или /freedom24.com
-        base_domain = "https://tradernet.com"
+        base_domain = self.__BROKER_URL # "https://tradernet.com"
         url = f"{base_domain}/api/{cmd}"
 
         self.logger.debug('Making an authorized request to APIv%s: %s', version, url)
 
         try:
-            if version in (2, 3):
-                # Сериализуем параметры через ваш безопасный метод __stringify
-                payload = self.__stringify(params)
-                if payload is None:
-                    self.logger.error(f'Ошибка сериализации параметров для команды {cmd}')
-                    return None
+            for attempt in range(2):
+                if version in (2, 3):
+                    # Сериализуем параметры через ваш безопасный метод __stringify
+                    payload = self.__stringify(params)
+                    if payload is None:
+                        self.logger.error(f'Ошибка сериализации параметров для команды {cmd}')
+                        return None
 
-                # Используем уже импортированный в начале файла модуль time
-                timestamp = str(int(time.time()))
-                message = payload + timestamp
+                    # Используем время с учетом смещения относительно сервера Tradernet
+                    timestamp = str(int(time.time() + self.__time_offset))
+                    message = payload + timestamp
 
-                # Подписываем тело запроса и упаковываем в заголовки по спецификации Tradernet
-                headers['X-NtApi-PublicKey'] = self.__public_key
-                headers['X-NtApi-Timestamp'] = timestamp
-                headers['X-NtApi-Sig'] = self.__sign(self.__private_key, message)
-            else:
-                self.logger.error(f'Unsupported API version {version}')
-                raise ValueError(f'Unsupported API version {version}')
+                    # Подписываем тело запроса и упаковываем в заголовки по спецификации Tradernet
+                    headers['X-NtApi-PublicKey'] = self.__public_key
+                    headers['X-NtApi-Timestamp'] = timestamp
+                    headers['X-NtApi-Sig'] = self.__sign(self.__private_key, message)
+                else:
+                    self.logger.error(f'Unsupported API version {version}')
+                    raise ValueError(f'Unsupported API version {version}')
 
-            self.logger.debug('Sending POST to %s, headers: %s', url, headers)
+                self.logger.debug('Sending POST to %s, headers: %s', url, headers)
 
-            # Выполняем POST запрос. Передаем именно data=payload (сырую строку JSON)
-            response = requests.post(url, headers=headers, data=payload, timeout=15)
+                # Выполняем POST запрос. Передаем именно data=payload (сырую строку JSON)
+                response = requests.post(url, headers=headers, data=payload, timeout=15)
+
+                # Если часы рассинхронизировались во время работы (406 Request is outdated),
+                # корректируем смещение по заголовку Date из ответа и повторяем запрос 1 раз
+                if response.status_code == 406 and attempt == 0 and 'outdated' in response.text.lower():
+                    if self.__update_time_offset_from_header(response.headers.get('Date')):
+                        continue
+
+                break
 
             if response.status_code != 200:
                 self.answer_text = f'Ошибка сети при вызове {cmd}, статус: {response.status_code}'
@@ -151,43 +187,66 @@ class FreedomBroker:
     def __place_order(
             self,
             symbol: str,
-            quantity: int = 1,
+            quantity: int,
             price: float = 0.0,
             duration: str = 'day',
-            use_margin: bool = True,
+            use_margin: bool = False,
             custom_order_id: int | None = None
     ) -> dict[str, Any] | None:
-            """Выставление нового ордера через подпись HMAC ключами."""
-            duration = duration.lower()
-            if duration == 'ioc':
-                order = self.place_order(symbol, quantity, price, 'day', use_margin, custom_order_id)
-                if order and isinstance(order, dict) and 'order_id' in order:
-                    self.cancel(order['order_id'])
-                return order
+        """Единая точка отправки заявки на биржу (команда putTradeOrder).
 
-            if duration not in self.__DURATION_MAP:
-                raise ValueError(f'Неизвестная длительность ордера: {duration}')
+        quantity > 0 — покупка, quantity < 0 — продажа.
+        price = 0.0 — рыночная заявка, price > 0 — лимитная.
+        Возвращает ответ брокера (в нём есть 'order_id') или None при ошибке.
+        """
+        duration = duration.lower()
 
-            if quantity > 0:
-                action_id = 2 if use_margin else 1
-            elif quantity < 0:
-                action_id = 4 if use_margin else 3
-            else:
-                raise ValueError('Количество бумаг не может быть нулевым!')
+        # IOC («исполнить сразу или отменить») у Tradernet эмулируется:
+        # ставим дневную заявку и сразу снимаем остаток. Часть может успеть исполниться.
+        if duration == 'ioc':
+            order = self.__place_order(symbol, quantity, price, 'day', use_margin, custom_order_id)
+            if order and 'order_id' in order:
+                self.cancel(order['order_id'])
+            return order
 
-            # Перенаправляем всё выполнение в универсальный метод
-            return self.__authorized_request(
-                'putTradeOrder',
-                {
-                    'instr_name': symbol,
-                    'action_id': action_id,
-                    'order_type_id': 2 if price != 0.0 else 1,
-                    'qty': abs(quantity),
-                    'limit_price': price,
-                    'expiration_id': self.__DURATION_MAP[duration],
-                    'user_order_id': custom_order_id
-                }
-            )
+        if duration not in self.__DURATION_MAP:
+            raise ValueError(f'Неизвестный срок заявки: {duration}')
+
+        # Код операции: 1 покупка, 2 покупка с маржой, 3 продажа, 4 продажа с маржой (шорт)
+        if quantity > 0:
+            action_id = 2 if use_margin else 1
+        elif quantity < 0:
+            action_id = 4 if use_margin else 3
+        else:
+            raise ValueError('Количество бумаг не может быть нулевым')
+
+        params = {
+            'instr_name': symbol,                         # тикер, например 'KZAP.KZ'
+            'action_id': action_id,
+            'order_type_id': 2 if price > 0 else 1,       # 2 лимитная, 1 рыночная
+            'qty': abs(quantity),                         # всегда положительное
+            'limit_price': price,                         # для рыночной игнорируется
+            'expiration_id': self.__DURATION_MAP[duration],
+            'user_order_id': custom_order_id              # свой номер заявки или None
+        }
+
+        # Режим «без денег»: ничего не отправляем, только пишем в лог
+        if getattr(self, 'dry_run', False):
+            self.answer_text = f'[DRY RUN] заявка не отправлена: {params}'
+            self.logger.warning(self.answer_text)
+            return {'dry_run': True, **params}
+
+        result = self.__authorized_request('putTradeOrder', params)
+
+        # __authorized_request возвращает ответ даже при ошибке бизнес-логики,
+        # поэтому отклонённую заявку проверяем здесь
+        if not result or (isinstance(result, dict) and 'errMsg' in result):
+            self.logger.error(f'Заявка отклонена: {params} -> {result}')
+            return None
+
+        self.answer_text = f"Заявка принята: {symbol} {params['qty']} шт., id {result.get('order_id')}"
+        self.logger.info(self.answer_text)
+        return result
 
     def get_history_ticker(self, ticker_: str, date_from: str = '01.01.2026', date_to: str = '30.01.2026',
                            interval: int = 1440, limit: int = 0) -> pd.DataFrame | None:
@@ -527,29 +586,95 @@ class FreedomBroker:
         """Отмена ордера через подпись HMAC ключами."""
         return self.__authorized_request('delTradeOrder', {'order_id': order_id})
 
-#добавим покупку и продажу, это работает только в API 2 версии
-    def buy(self, symbol: str, quantity: int = 1, price: float = 0.0, duration: str = 'day', use_margin: bool = True,
-            custom_order_id: int | None = None) -> dict[str, Any] | None:
-        if quantity < 1:
-            self.answer_text = 'Ошибка: число покупаемых акций меньше 1!'
+    def buy(
+            self,
+            symbol: str,
+            quantity: int = 1,
+            price: float = 0.0,
+            duration: str = 'day',
+            use_margin: bool = False,
+            custom_order_id: int | None = None,
+            max_sum: float | None = None
+    ) -> dict[str, Any] | None:
+        """Покупка бумаг.
+
+        symbol     — тикер ('KZAP.KZ')
+        quantity   — количество штук, целое > 0
+        price      — лимитная цена; 0.0 = рыночная заявка (на KASE лучше не использовать)
+        duration   — 'day' | 'ext' | 'gtc' | 'ioc'
+        use_margin — False: только свои деньги, без кредита брокера
+        max_sum    — защита: не покупать, если price * quantity больше этой суммы
+        Возвращает ответ брокера (с 'order_id') или None, причина в self.answer_text.
+        """
+        if not isinstance(quantity, int) or quantity < 1:
+            self.answer_text = 'Ошибка: количество для покупки должно быть целым и не меньше 1'
+            self.logger.error(self.answer_text)
             return None
 
-        if duration == 'ioc':
-            order = self.trade(
-                symbol,
-                quantity,
-                price,
-                'day',
-                use_margin,
-                custom_order_id
-            )
-            if 'order_id' in order:
-                self.cancel(order['order_id'])
-            return order
-        pass
+        if price < 0:
+            self.answer_text = 'Ошибка: цена не может быть отрицательной'
+            self.logger.error(self.answer_text)
+            return None
 
-    def sell(self):
-        pass
+        if price == 0:
+            # Рыночная заявка исполнится по любой цене в стакане — предупреждаем
+            self.logger.warning(f'Рыночная покупка {symbol} {quantity} шт.: цена не ограничена')
+
+        if max_sum is not None and price > 0 and price * quantity > max_sum:
+            self.answer_text = f'Отказ: сумма {price * quantity:.2f} больше лимита {max_sum:.2f}'
+            self.logger.warning(self.answer_text)
+            return None
+
+        return self.__place_order(symbol, quantity, price, duration, use_margin, custom_order_id)
+
+    def sell(
+            self,
+            symbol: str,
+            quantity: int = 1,
+            price: float = 0.0,
+            duration: str = 'day',
+            use_margin: bool = False,
+            custom_order_id: int | None = None
+    ) -> dict[str, Any] | None:
+        """Продажа бумаг. С use_margin=False продать больше, чем есть, нельзя (без шорта)."""
+        if not isinstance(quantity, int) or quantity < 1:
+            self.answer_text = 'Ошибка: количество для продажи должно быть целым и не меньше 1'
+            self.logger.error(self.answer_text)
+            return None
+
+        if price < 0:
+            self.answer_text = 'Ошибка: цена не может быть отрицательной'
+            self.logger.error(self.answer_text)
+            return None
+
+        # Минус — признак продажи для __place_order
+        return self.__place_order(symbol, -quantity, price, duration, use_margin, custom_order_id)
+
+    def get_placed(self, active: bool = True) -> list[dict[str, Any]] | None:
+        """Список заявок за текущую сессию (команда getNotifyOrderJson).
+
+        active=True — только активные (ещё не исполненные и не снятые) заявки.
+        Возвращает список словарей заявок, пустой список, если заявок нет,
+        или None при ошибке. В каждой заявке есть 'id' (номер для cancel),
+        'instr' (тикер), 'stat' (статус), 'q' (количество), 'p' (цена).
+        """
+        t = self.__authorized_request('getNotifyOrderJson', {'active_only': int(active)})
+        if not t:
+            return None
+        try:
+            # Ответ может прийти как {'result': {'orders': {...}}} или сразу {'orders': {...}}
+            data = t.get('result', t) if isinstance(t, dict) else {}
+            orders = data.get('orders', {}) if isinstance(data, dict) else {}
+            items = orders.get('order', []) if isinstance(orders, dict) else orders
+            if isinstance(items, dict):   # одна заявка приходит словарём, а не списком
+                items = [items]
+            self.answer_text = f'Получено заявок: {len(items)}'
+            self.logger.info(self.answer_text)
+            return list(items or [])
+        except Exception as e:
+            self.answer_text = f'Ошибка при разборе списка заявок: {e}'
+            self.logger.error(self.answer_text, exc_info=True)
+            return None
 
 
 #Далее идут индикаторы

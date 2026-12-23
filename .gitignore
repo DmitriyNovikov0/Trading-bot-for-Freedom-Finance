@@ -19,3 +19,7 @@ __pycache__/
 *.pyc
 # резервные копии
 main_backup_*.py
+# личные модули и копии, не для репозитория
+kzap_watch.py
+FreedomBroker_backup_*.py
+README_local_*.md

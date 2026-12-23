@@ -12,6 +12,10 @@ import urllib.parse
 import urllib.request
 import FreedomBroker as fb
 import TechnicalStrategy as ts
+try:
+    import kzap_watch as kzw  # отслеживание Казатомпрома с громким оповещением
+except ImportError:
+    kzw = None  # модуля нет (например, в репозитории) — бот работает без него
 
 
 # Универсальный импорт для любой версии Python
@@ -40,8 +44,10 @@ try:
     PUBLIC_KEY = config["credentials"]["public_key"]
     PRIVATE_KEY = config["credentials"]["private_key"]
     # забираем настройки стратегии
-    TICKERS = config["strategy"].get("tickers", ['AIRA.KZ', 'ASBN.KZ', 'HSBK.KZ', 'KSPI.KZ'])
+    TICKERS = config["strategy"].get("tickers", ['AIRA.KZ', 'ASBN.KZ', 'HSBK.KZ', 'KSPI.KZ', 'KMGZ.KZ',
+                                                 'KZAP.KZ', 'CCBN.KZ', "KEGC.KZ"])
     _START_DATE = config["strategy"].get("start_date", '01.01.2026')
+    _INTERVAL_MINUTES = config["strategy"].get("interval_minutes", 5)
     _INTERVAL_SECONDS = config["strategy"].get("interval_seconds", 300)  # 5 мину
     _MIN_ROWS_REQUIRED = config["strategy"].get("min_rows_required", 200)
     #данные для телеграм
@@ -121,12 +127,27 @@ def get_history_data(broker: fb.FreedomBroker) -> dict:
     for ticker in TICKERS:
         logging.info(f"Загрузка истории для {ticker} с {_START_DATE} по {end_date}...")
         try:
-            history_tables[ticker] = broker.get_history_ticker(ticker, _START_DATE, end_date, interval=5)
+            df = broker.get_history_ticker(ticker, _START_DATE, end_date, interval=_INTERVAL_MINUTES)
+            history_tables[ticker] = df if df is not None else pd.DataFrame()
         except Exception as e:
             logging.error(f"Не удалось загрузить историю при старте для {ticker}: {e}")
             history_tables[ticker] = pd.DataFrame()
         # raise  # Если историю не загрузить на старте, продолжать нет смысла
     return history_tables
+
+
+def save_history_tickers_to_csv(history_tables: dict):
+    """Сохраняет загруженные исторические данные по каждому тикеру в отдельный CSV-файл."""
+    for ticker, df in history_tables.items():
+        if df is None or df.empty:
+            logging.warning(f"Исторические данные для {ticker} пусты, файл не создан.")
+            continue
+        filename = f"history_{ticker}.csv"
+        try:
+            df.to_csv(filename, index=False, encoding='utf-8')
+            logging.info(f"История для {ticker} ({len(df)} строк) успешно сохранена в {filename}")
+        except Exception as e:
+            logging.error(f"Ошибка при сохранении истории для {ticker} в файл {filename}: {e}")
 
 def get_last_row_with_retry(broker: fb.FreedomBroker) -> dict:
     """Получает свежую котировку с механизмом повторных попыток при сбое."""
@@ -201,11 +222,29 @@ def my_target_function():
 
 
 if __name__ == "__main__":
+    save_history_only = any(arg.lstrip("-") == "save_history_tickers" for arg in sys.argv[1:])
+
     broker = fb.FreedomBroker(PUBLIC_KEY, PRIVATE_KEY)
-    strategy = ts.TechnicalStrategy()
 
     # Загружаем историю один раз при старте
     history_dfs = get_history_data(broker)
+
+    if save_history_only:
+        logging.info("Запуск с ключом save_history_tickers: сохраняем историю в CSV и завершаем работу...")
+        save_history_tickers_to_csv(history_dfs)
+        logging.info("Сохранение исторических данных завершено. Выход.")
+        sys.exit(0)
+
+    strategy = ts.TechnicalStrategy()
+    # Отдельное отслеживание Казатомпрома (KZAP.KZ) с громким оповещением
+    kzap = None
+    if kzw is not None:
+        try:
+            kzap = kzw.KzapWatcher()
+        except Exception as kz_init_err:
+            logging.error(f"[KZAP] модуль оповещения не запущен: {kz_init_err}")
+    else:
+        logging.info("[KZAP] kzap_watch.py не найден, отслеживание KZAP отключено")
     # АВТОМАТИЧЕСКОЕ ВОССТАНОВЛЕНИЕ: Проверяем, работал ли робот сегодня ранее
     live_rows = restore_live_rows_from_csv(TICKERS)
 
@@ -236,6 +275,13 @@ if __name__ == "__main__":
                         live_df = pd.DataFrame(live_rows[ticker])
                         full_data = pd.concat([history_dfs[ticker], live_df], ignore_index=True)
 
+                        # Казатомпром: отдельная стратегия, сирена/окно/голос + Telegram при сигнале
+                        if kzap is not None and ticker == kzw.TICKER:
+                            try:
+                                kzap.process(history_dfs[ticker], live_df, send_telegram_message)
+                            except Exception as kz_err:
+                                logging.error(f"[KZAP] ошибка модуля оповещения: {kz_err}")
+
                         # ПРОВЕРКА МИНИМАЛЬНОГО КОЛИЧЕСТВА СТРОК
                         if len(full_data) < _MIN_ROWS_REQUIRED:
                             logging.warning(
@@ -245,7 +291,7 @@ if __name__ == "__main__":
                             continue
 
                         # Расчет стратегии
-                        signal, ind = strategy.analyze_market(full_data)
+                        signal, ind = strategy.analyze_market(full_data, ticker)
 
                         # Отправляем сообщение в Telegram только при наличии сигналов BUY или SELL
                         if signal in ["BUY", "SELL"]:

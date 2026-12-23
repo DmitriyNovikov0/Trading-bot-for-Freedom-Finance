@@ -16,7 +16,7 @@ class TechnicalStrategy:
         # нам физически нужно иметь хотя бы 200 свечей до нее + запас
         self.min_candles_required = 210
 
-    def analyze_market(self, full_dataframe: pd.DataFrame) -> tuple:
+    def analyze_market(self, full_dataframe: pd.DataFrame, ticker: str) -> tuple:
         """
         Принимает готовый DataFrame, рассчитывает индикаторы.
         Возвращает кортеж: (сигнал: str, indicators_dict: dict)
@@ -79,7 +79,7 @@ class TechnicalStrategy:
         }
 
         logging.info(
-            f"Анализ: Цена={close_price:.2f}, EMA200={ema_200:.2f}, "
+            f"Анализ {ticker}: Цена={close_price:.2f}, EMA200={ema_200:.2f}, "
             f"MACD={macd_line:.4f}/{macd_signal:.4f}, Stoch_K={stoch_k:.2f}"
         )
 
